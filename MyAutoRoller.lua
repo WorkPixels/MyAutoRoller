@@ -344,6 +344,29 @@ local function DeepCopyTable(orig)
     return copy
 end
 
+-- Performance Caches (invalidated on profile/weight/equipment/level changes)
+local tooltipLinesCache = {}
+local tooltipLinesCacheCount = 0
+local itemScoreCache = {}
+local itemScoreCacheCount = 0
+local itemEvalCache = {}
+local itemEvalCacheCount = 0
+local equippedScoreCache = {}
+
+local function InvalidateScoreCaches()
+    wipe(itemScoreCache)
+    itemScoreCacheCount = 0
+    wipe(itemEvalCache)
+    itemEvalCacheCount = 0
+    wipe(equippedScoreCache)
+end
+
+local function InvalidateTooltipCache()
+    wipe(tooltipLinesCache)
+    tooltipLinesCacheCount = 0
+    InvalidateScoreCaches()
+end
+
 -- Profile Management Functions
 local function SetActiveProfile(profileName, quiet)
     if not MyAutoRollerCharDB or not MyAutoRollerCharDB.profiles then return false end
@@ -356,6 +379,7 @@ local function SetActiveProfile(profileName, quiet)
     MyAutoRollerCharDB.minWeaponSpeed1H = prof.minWeaponSpeed1H or 0.00
     MyAutoRollerCharDB.minWeaponSpeed2H = prof.minWeaponSpeed2H or 0.00
     MyAutoRollerCharDB.minWeaponSpeedRanged = prof.minWeaponSpeedRanged or 0.00
+    InvalidateScoreCaches()
 
     if profileDropdown and UIDropDownMenu_SetText then
         UIDropDownMenu_SetText(profileDropdown, profileName)
@@ -462,6 +486,7 @@ local function ResetCurrentProfile()
     MyAutoRollerCharDB.minWeaponSpeed1H = 0.00
     MyAutoRollerCharDB.minWeaponSpeed2H = 0.00
     MyAutoRollerCharDB.minWeaponSpeedRanged = 0.00
+    InvalidateScoreCaches()
 
     if UpdateSubPanelUI then UpdateSubPanelUI() end
     if UpdateLootTrackerUI then UpdateLootTrackerUI() end
@@ -1013,6 +1038,7 @@ local function CreateStatControls(statList, startX)
             if MyAutoRollerCharDB and MyAutoRollerCharDB.statEnabled then
                 MyAutoRollerCharDB.statEnabled[self.statKey] = isChecked
             end
+            InvalidateScoreCaches()
         end)
 
         -- Stat Label
@@ -1061,6 +1087,7 @@ local function CreateStatControls(statList, startX)
             end
             if MyAutoRollerCharDB and MyAutoRollerCharDB.statWeights then
                 MyAutoRollerCharDB.statWeights[self.statKey] = value
+                InvalidateScoreCaches()
             end
         end)
 
@@ -1081,6 +1108,7 @@ local function CreateStatControls(statList, startX)
 
                 if MyAutoRollerCharDB and MyAutoRollerCharDB.statWeights then
                     MyAutoRollerCharDB.statWeights[self.statKey] = num
+                    InvalidateScoreCaches()
                 end
             else
                 local currentVal = MyAutoRollerCharDB and MyAutoRollerCharDB.statWeights and MyAutoRollerCharDB.statWeights[self.statKey] or 0
@@ -1150,6 +1178,9 @@ local function CreateSpeedControl(label, colCenterX, y, dbKey)
             if curProf then
                 curProf[dbKey] = val
             end
+            if not isProgrammatic and not isProgrammaticSpeed then
+                InvalidateScoreCaches()
+            end
         end
     end)
 
@@ -1168,6 +1199,7 @@ local function CreateSpeedControl(label, colCenterX, y, dbKey)
                 if curProf then
                     curProf[dbKey] = num
                 end
+                InvalidateScoreCaches()
             end
         else
             local cur = MyAutoRollerCharDB and MyAutoRollerCharDB[dbKey] or 0.00
@@ -1632,14 +1664,46 @@ local function ExtractTooltipColorRGB(colorObj)
     return colorObj.r, colorObj.g, colorObj.b
 end
 
--- Unified Tooltip Line Scanner (Supports both Classic/WoWF GameTooltip and Modern C_TooltipInfo)
+-- Unified Tooltip Line Scanner (Supports both Classic/WoWF GameTooltip and Modern C_TooltipInfo, with LRU-like cache)
 local tooltipScanner
 local function GetItemTooltipLines(itemLink)
     if not itemLink then return {} end
     local cleanLink = string.match(itemLink, "(item:[%d:-]+)") or itemLink
+    local cached = tooltipLinesCache[cleanLink]
+    if cached then
+        return cached
+    end
+
     local results = {}
 
-    if CreateFrame then
+    -- Prefer C_TooltipInfo on modern clients (avoids creating/updating a full GameTooltip frame)
+    if _G.C_TooltipInfo and _G.C_TooltipInfo.GetHyperlink then
+        local ok, data = pcall(_G.C_TooltipInfo.GetHyperlink, cleanLink)
+        if (not ok or not data or not data.lines or #data.lines == 0) and cleanLink ~= itemLink then
+            ok, data = pcall(_G.C_TooltipInfo.GetHyperlink, itemLink)
+        end
+        if ok and data and data.lines and #data.lines > 0 then
+            for _, line in ipairs(data.lines) do
+                if _G.TooltipUtil and _G.TooltipUtil.SurfaceArgs then
+                    pcall(_G.TooltipUtil.SurfaceArgs, line)
+                end
+                local lr, lg, lb = ExtractTooltipColorRGB(line.leftColor or line.color)
+                local rr, rg, rb = ExtractTooltipColorRGB(line.rightColor)
+                local lText = line.leftText or line.text
+                local rText = line.rightText
+                if (lText and lText ~= "") or (rText and rText ~= "") then
+                    table.insert(results, {
+                        left = lText,
+                        right = rText,
+                        leftRed = IsTooltipColorRed(lr, lg, lb),
+                        rightRed = IsTooltipColorRed(rr, rg, rb),
+                    })
+                end
+            end
+        end
+    end
+
+    if #results < 2 and CreateFrame then
         if not tooltipScanner then
             tooltipScanner = CreateFrame("GameTooltip", "MyAutoRollerScanTooltip", UIParent or WorldFrame, "GameTooltipTemplate")
         end
@@ -1649,6 +1713,9 @@ local function GetItemTooltipLines(itemLink)
         pcall(tooltipScanner.SetHyperlink, tooltipScanner, cleanLink)
 
         local numLines = tooltipScanner:NumLines() or 0
+        if numLines > 0 then
+            results = {}
+        end
         for i = 1, numLines do
             local leftObj = _G["MyAutoRollerScanTooltipTextLeft" .. i]
             local rightObj = _G["MyAutoRollerScanTooltipTextRight" .. i]
@@ -1668,39 +1735,15 @@ local function GetItemTooltipLines(itemLink)
             end
         end
         tooltipScanner:Hide()
-        if #results >= 2 then
-            return results
-        end
     end
 
-    if _G.C_TooltipInfo and _G.C_TooltipInfo.GetHyperlink then
-        local ok, data = pcall(_G.C_TooltipInfo.GetHyperlink, cleanLink)
-        if (not ok or not data or not data.lines or #data.lines == 0) and cleanLink ~= itemLink then
-            ok, data = pcall(_G.C_TooltipInfo.GetHyperlink, itemLink)
+    if #results >= 2 then
+        if tooltipLinesCacheCount >= 250 then
+            wipe(tooltipLinesCache)
+            tooltipLinesCacheCount = 0
         end
-        if ok and data and data.lines and #data.lines > 0 then
-            results = {}
-            for _, line in ipairs(data.lines) do
-                if _G.TooltipUtil and _G.TooltipUtil.SurfaceArgs then
-                    pcall(_G.TooltipUtil.SurfaceArgs, line)
-                end
-                local lr, lg, lb = ExtractTooltipColorRGB(line.leftColor or line.color)
-                local rr, rg, rb = ExtractTooltipColorRGB(line.rightColor)
-                local lText = line.leftText or line.text
-                local rText = line.rightText
-                if (lText and lText ~= "") or (rText and rText ~= "") then
-                    table.insert(results, {
-                        left = lText,
-                        right = rText,
-                        leftRed = IsTooltipColorRed(lr, lg, lb),
-                        rightRed = IsTooltipColorRed(rr, rg, rb),
-                    })
-                end
-            end
-            if #results > 0 then
-                return results
-            end
-        end
+        tooltipLinesCache[cleanLink] = results
+        tooltipLinesCacheCount = tooltipLinesCacheCount + 1
     end
 
     return results
@@ -2257,6 +2300,10 @@ end
 -- Calculate total point score of an item based on stat weights
 local function GetItemScore(itemLink)
     if not itemLink then return 0 end
+    local cached = itemScoreCache[itemLink]
+    if cached ~= nil then
+        return cached
+    end
     local GetStats = GetItemStats or (C_Item and C_Item.GetItemStats)
     
     local score = 0
@@ -2330,6 +2377,12 @@ local function GetItemScore(itemLink)
         end
     end
 
+    if itemScoreCacheCount >= 400 then
+        wipe(itemScoreCache)
+        itemScoreCacheCount = 0
+    end
+    itemScoreCache[itemLink] = score
+    itemScoreCacheCount = itemScoreCacheCount + 1
     return score
 end
 
@@ -2337,6 +2390,13 @@ end
 local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
     local slots = slotMapping[itemEquipLoc]
     if not slots then return 999999, false, false end
+
+    local targetID = targetItemLink and GetItemInfoInstant(targetItemLink)
+    local cached = equippedScoreCache[itemEquipLoc]
+    if cached then
+        local isEquipped = targetID and cached.equippedIDs[targetID] and true or false
+        return cached.minScore, cached.hasEquipped, isEquipped
+    end
 
     local mainHandLink = GetInventoryItemLink("player", 16)
     local mainHandEquipLoc = nil
@@ -2354,12 +2414,15 @@ local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
         if itemEquipLoc == "INVTYPE_WEAPON" or itemEquipLoc == "INVTYPE_WEAPONMAINHAND" or 
            itemEquipLoc == "INVTYPE_WEAPONOFFHAND" or itemEquipLoc == "INVTYPE_SHIELD" or itemEquipLoc == "INVTYPE_HOLDABLE" then
             local eqScore = GetItemScore(mainHandLink)
-            local isEquipped = false
-            if targetItemLink then
-                local eqID = GetItemInfoInstant(mainHandLink)
-                local targetID = GetItemInfoInstant(targetItemLink)
-                if eqID == targetID then isEquipped = true end
-            end
+            local equippedIDs = {}
+            local eqID = GetItemInfoInstant(mainHandLink)
+            if eqID then equippedIDs[eqID] = true end
+            equippedScoreCache[itemEquipLoc] = {
+                minScore = eqScore,
+                hasEquipped = true,
+                equippedIDs = equippedIDs,
+            }
+            local isEquipped = targetID and equippedIDs[targetID] and true or false
             return eqScore, true, isEquipped
         end
     end
@@ -2369,12 +2432,15 @@ local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
         local offHandLink = GetInventoryItemLink("player", 17)
         if mainHandLink and offHandLink then
             local totalEquippedScore = GetItemScore(mainHandLink) + GetItemScore(offHandLink)
-            local isEquipped = false
-            if targetItemLink then
-                local eqID = GetItemInfoInstant(mainHandLink)
-                local targetID = GetItemInfoInstant(targetItemLink)
-                if eqID == targetID then isEquipped = true end
-            end
+            local equippedIDs = {}
+            local eqID = GetItemInfoInstant(mainHandLink)
+            if eqID then equippedIDs[eqID] = true end
+            equippedScoreCache[itemEquipLoc] = {
+                minScore = totalEquippedScore,
+                hasEquipped = true,
+                equippedIDs = equippedIDs,
+            }
+            local isEquipped = targetID and equippedIDs[targetID] and true or false
             return totalEquippedScore, true, isEquipped
         end
     end
@@ -2397,8 +2463,7 @@ local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
     -- Standard slot comparison (Armor, Rings, Trinkets, or matching weapon slots)
     local minEquippedScore = 999999
     local hasEquippedItem = false
-    local isEquipped = false
-    local targetID = targetItemLink and GetItemInfoInstant(targetItemLink)
+    local equippedIDs = {}
 
     for _, slotID in ipairs(slots) do
         local equippedLink = GetInventoryItemLink("player", slotID)
@@ -2408,8 +2473,9 @@ local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
                 minEquippedScore = eqScore
             end
             hasEquippedItem = true
-            if targetID and GetItemInfoInstant(equippedLink) == targetID then
-                isEquipped = true
+            local eqID = GetItemInfoInstant(equippedLink)
+            if eqID then
+                equippedIDs[eqID] = true
             end
         else
             minEquippedScore = 0
@@ -2417,6 +2483,13 @@ local function GetEquippedStatsForLocation(itemEquipLoc, targetItemLink)
         end
     end
 
+    equippedScoreCache[itemEquipLoc] = {
+        minScore = minEquippedScore,
+        hasEquipped = hasEquippedItem,
+        equippedIDs = equippedIDs,
+    }
+
+    local isEquipped = targetID and equippedIDs[targetID] and true or false
     return minEquippedScore, hasEquippedItem, isEquipped
 end
 
@@ -3011,35 +3084,60 @@ local function IsItemUsableByClass(itemLink)
     return true, nil
 end
 
+-- Cached full item evaluation (usability + disqualified stats + score)
+local function GetCachedItemEvaluation(itemLink)
+    local cached = itemEvalCache[itemLink]
+    if cached then
+        return cached.isUsable, cached.unUsableReason, cached.isDisqualified, cached.disqStat, cached.score
+    end
+
+    local isUsable, unUsableReason = IsItemUsableByClass(itemLink)
+    local isDisqualified, disqStat = HasDisqualifiedStat(itemLink)
+    local score = GetItemScore(itemLink)
+
+    if itemEvalCacheCount >= 400 then
+        wipe(itemEvalCache)
+        itemEvalCacheCount = 0
+    end
+    itemEvalCache[itemLink] = {
+        isUsable = isUsable,
+        unUsableReason = unUsableReason,
+        isDisqualified = isDisqualified,
+        disqStat = disqStat,
+        score = score,
+    }
+    itemEvalCacheCount = itemEvalCacheCount + 1
+
+    return isUsable, unUsableReason, isDisqualified, disqStat, score
+end
+
 -- Compare item link against equipped items in its mapped slot(s)
 local function CheckIsUpgrade(itemLink, itemEquipLoc)
     if not itemLink then return false, 0, 0, nil end
 
     if not itemEquipLoc or itemEquipLoc == "" then
-        local _, _, _, _, _, _, _, _, eqLoc = GetItemInfo(itemLink)
-        if not eqLoc or eqLoc == "" then
-            local _, _, _, eqLocInstant = GetItemInfoInstant(itemLink)
-            eqLoc = eqLocInstant
+        local _, _, _, eqLocInstant = GetItemInfoInstant(itemLink)
+        itemEquipLoc = eqLocInstant
+        if not itemEquipLoc or itemEquipLoc == "" then
+            local _, _, _, _, _, _, _, _, eqLoc = GetItemInfo(itemLink)
+            itemEquipLoc = eqLoc
         end
-        itemEquipLoc = eqLoc
     end
 
     if not itemEquipLoc or not slotMapping[itemEquipLoc] then
         return false, 0, 0, nil
     end
 
-    local isUsable, unUsableReason = IsItemUsableByClass(itemLink)
+    local isUsable, unUsableReason, isDisqualified, disqStat, newScore = GetCachedItemEvaluation(itemLink)
     if not isUsable then
         return false, 0, 0, "Cannot use " .. (unUsableReason or "item type")
     end
 
-    local isDisqualified, disqStat = HasDisqualifiedStat(itemLink)
     if isDisqualified then
         return false, 0, 0, "Contains disabled stat: " .. disqStat
     end
 
     local minEquippedScore, hasEquippedItem, _ = GetEquippedStatsForLocation(itemEquipLoc, itemLink)
-    local newScore = GetItemScore(itemLink)
 
     if newScore > 0 and (not hasEquippedItem or newScore > minEquippedScore) then
         return true, newScore, minEquippedScore, nil
@@ -3048,65 +3146,84 @@ local function CheckIsUpgrade(itemLink, itemEquipLoc)
     return false, newScore, minEquippedScore, nil
 end
 
+local function IsAllowedTooltip(tooltip)
+    return tooltip == GameTooltip
+        or tooltip == ItemRefTooltip
+        or tooltip == ShoppingTooltip1
+        or tooltip == ShoppingTooltip2
+        or tooltip == ShoppingTooltip3
+        or tooltip == ItemRefShoppingTooltip1
+        or tooltip == ItemRefShoppingTooltip2
+        or tooltip == WorldMapCompareTooltip1
+        or tooltip == WorldMapCompareTooltip2
+end
+
 -- Hook Tooltips to show MyAutoRoller weights score (Supports both Modern TooltipDataProcessor in WoWF 16001/12.x and Classic OnTooltipSetItem)
 local function OnTooltipSetItemCallback(tooltip, data)
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
-    if tooltip == tooltipScanner then return end
+    if not IsAllowedTooltip(tooltip) then return end
 
     local link = nil
-    if tooltip.GetItem then
+    if data and data.hyperlink then
+        link = data.hyperlink
+    elseif tooltip.GetItem then
         local _, l = tooltip:GetItem()
         link = l
     end
-    if not link and data then
-        if data.hyperlink then
-            link = data.hyperlink
-        elseif data.id then
-            local _, l = GetItemInfo(data.id)
-            link = l
-        end
+    if not link and data and data.id then
+        local _, l = GetItemInfo(data.id)
+        link = l
     end
     if not link then return end
 
-    local _, _, _, _, _, _, _, _, itemEquipLoc = GetItemInfo(link)
+    -- Fast-path bailout for non-equippable items (consumables, reagents, quest items, etc.)
+    local _, _, _, itemEquipLoc = GetItemInfoInstant(link)
     if not itemEquipLoc or itemEquipLoc == "" then
-        local _, _, _, itemEquipLocInstant = GetItemInfoInstant(link)
-        itemEquipLoc = itemEquipLocInstant
+        local _, _, _, _, _, _, _, _, eqLoc = GetItemInfo(link)
+        itemEquipLoc = eqLoc
     end
+    if not itemEquipLoc or not slotMapping[itemEquipLoc] then return end
 
-    if itemEquipLoc and slotMapping[itemEquipLoc] then
-        local isUsable, unUsableReason = IsItemUsableByClass(link)
-        local isDisqualified, disqStat = HasDisqualifiedStat(link)
-        local score = GetItemScore(link)
-
-        if not isUsable then
-            tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (|cffff0000Unusable: %s|r)", score, unUsableReason or "Type"), 0, 1, 0, 1, 1, 1)
-        elseif isDisqualified then
-            tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (|cffff0000Disabled: %s|r)", score, disqStat), 0, 1, 0, 1, 1, 1)
-        else
-            local minEquippedScore, hasEquipped, isEquipped = GetEquippedStatsForLocation(itemEquipLoc, link)
-
-            if isEquipped then
-                tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (Equipped)", score), 0, 1, 0, 1, 1, 1)
-            else
-                if hasEquipped and minEquippedScore ~= 999999 then
-                    local diff = score - minEquippedScore
-                    local diffText = ""
-                    if diff > 0 then
-                        diffText = string.format(" (|cff00ff00+%.2f|r vs Equipped)", diff)
-                    elseif diff < 0 then
-                        diffText = string.format(" (|cffff0000%.2f|r vs Equipped)", diff)
-                    else
-                        diffText = " (Equal vs Equipped)"
-                    end
-                    tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f%s", score, diffText), 0, 1, 0, 1, 1, 1)
-                else
-                    tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f", score), 0, 1, 0, 1, 1, 1)
-                end
+    -- Prevent duplicate lines if a tooltip refreshes without clearing
+    local ttName = tooltip.GetName and tooltip:GetName()
+    local numLines = tooltip.NumLines and tooltip:NumLines() or 0
+    if ttName and numLines > 0 then
+        for i = math.max(1, numLines - 3), numLines do
+            local leftLine = _G[ttName .. "TextLeft" .. i]
+            local leftText = leftLine and leftLine:GetText()
+            if leftText and string.find(leftText, "MyAutoRoller Score:", 1, true) then
+                return
             end
         end
-        
-        tooltip:Show()
+    end
+
+    local isUsable, unUsableReason, isDisqualified, disqStat, score = GetCachedItemEvaluation(link)
+
+    if not isUsable then
+        tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (|cffff0000Unusable: %s|r)", score, unUsableReason or "Type"), 0, 1, 0, 1, 1, 1)
+    elseif isDisqualified then
+        tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (|cffff0000Disabled: %s|r)", score, disqStat), 0, 1, 0, 1, 1, 1)
+    else
+        local minEquippedScore, hasEquipped, isEquipped = GetEquippedStatsForLocation(itemEquipLoc, link)
+
+        if isEquipped then
+            tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f (Equipped)", score), 0, 1, 0, 1, 1, 1)
+        else
+            if hasEquipped and minEquippedScore ~= 999999 then
+                local diff = score - minEquippedScore
+                local diffText = ""
+                if diff > 0 then
+                    diffText = string.format(" (|cff00ff00+%.2f|r vs Equipped)", diff)
+                elseif diff < 0 then
+                    diffText = string.format(" (|cffff0000%.2f|r vs Equipped)", diff)
+                else
+                    diffText = " (Equal vs Equipped)"
+                end
+                tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f%s", score, diffText), 0, 1, 0, 1, 1, 1)
+            else
+                tooltip:AddDoubleLine("|cff00ff00MyAutoRoller Score:|r", string.format("%.2f", score), 0, 1, 0, 1, 1, 1)
+            end
+        end
     end
 end
 
@@ -3531,6 +3648,9 @@ eventFrame:RegisterEvent("START_LOOT_ROLL")
 eventFrame:RegisterEvent("CANCEL_LOOT_ROLL")
 eventFrame:RegisterEvent("LOOT_ROLLS_COMPLETE")
 eventFrame:RegisterEvent("CHAT_MSG_LOOT")
+pcall(function() eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED") end)
+pcall(function() eventFrame:RegisterEvent("PLAYER_LEVEL_UP") end)
+pcall(function() eventFrame:RegisterEvent("SPELLS_CHANGED") end)
 pcall(function() eventFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED") end)
 
 eventFrame:SetScript("OnEvent", function(self, event, ...)
@@ -3618,7 +3738,16 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             self:UnregisterEvent("ADDON_LOADED")
         end
 
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+        wipe(equippedScoreCache)
+        wipe(itemEvalCache)
+        itemEvalCacheCount = 0
+
+    elseif event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" then
+        InvalidateTooltipCache()
+
     elseif event == "ACTIVE_TALENT_GROUP_CHANGED" then
+        InvalidateTooltipCache()
         local group = ... or (GetActiveTalentGroup and GetActiveTalentGroup())
         if group and MyAutoRollerCharDB and MyAutoRollerCharDB.profiles then
             local candidates = {
