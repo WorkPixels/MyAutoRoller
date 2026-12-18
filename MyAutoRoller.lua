@@ -23,6 +23,7 @@ local defaultDB = {
     chatAnnounce = true,
     needProfessions = true,
     showLootTracker = true,
+    showStatConversions = true,
     qualities = {
         [0] = "pass",    -- Poor
         [1] = "pass",    -- Common
@@ -40,6 +41,10 @@ local defaultCharDB = {
     minWeaponSpeed1H = 0.00,
     minWeaponSpeed2H = 0.00,
     minWeaponSpeedRanged = 0.00,
+    rollWeapons1H = true,
+    rollWeaponsOH = true,
+    rollWeapons2H = true,
+    rollWeaponsRanged = true,
     profiles = {},
     statWeights = {
         ["ITEM_MOD_STRENGTH_SHORT"] = 0,
@@ -156,6 +161,7 @@ local cbPassNotUpgrade = CreateCheckbox("MyAutoRoller_CB_PassNotUpgrade", panel,
 local cbAnnounce = CreateCheckbox("MyAutoRoller_CB_Announce", panel, "Announce Rolls in Chat Log", 340, -65, "chatAnnounce")
 local cbProfessions = CreateCheckbox("MyAutoRoller_CB_Professions", panel, "Need on My Professions", 340, -90, "needProfessions")
 local cbTracker = CreateCheckbox("MyAutoRoller_CB_Tracker", panel, "Show Live Loot Roll Tracker Window", 340, -115, "showLootTracker")
+local cbStatConversions = CreateCheckbox("MyAutoRoller_CB_StatConversions", panel, "Show Stat Conversions on Tooltips", 340, -140, "showStatConversions")
 
 -- Subtitle for loot matrix
 local matrixTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -254,6 +260,7 @@ local function UpdateUI()
     cbAnnounce:SetChecked(MyAutoRollerDB.chatAnnounce)
     cbProfessions:SetChecked(MyAutoRollerDB.needProfessions)
     if cbTracker then cbTracker:SetChecked(MyAutoRollerDB.showLootTracker) end
+    if cbStatConversions then cbStatConversions:SetChecked(MyAutoRollerDB.showStatConversions ~= false) end
 
     -- Check matrix controls
     for q = 0, 5 do
@@ -352,6 +359,10 @@ local itemScoreCacheCount = 0
 local itemEvalCache = {}
 local itemEvalCacheCount = 0
 local equippedScoreCache = {}
+local statConversionCache = {}
+local statConversionCacheCount = 0
+local playerTalentConv = {}
+local playerTalentConvSources = {}
 
 local function InvalidateScoreCaches()
     wipe(itemScoreCache)
@@ -364,6 +375,8 @@ end
 local function InvalidateTooltipCache()
     wipe(tooltipLinesCache)
     tooltipLinesCacheCount = 0
+    wipe(statConversionCache)
+    statConversionCacheCount = 0
     InvalidateScoreCaches()
 end
 
@@ -379,6 +392,10 @@ local function SetActiveProfile(profileName, quiet)
     MyAutoRollerCharDB.minWeaponSpeed1H = prof.minWeaponSpeed1H or 0.00
     MyAutoRollerCharDB.minWeaponSpeed2H = prof.minWeaponSpeed2H or 0.00
     MyAutoRollerCharDB.minWeaponSpeedRanged = prof.minWeaponSpeedRanged or 0.00
+    MyAutoRollerCharDB.rollWeapons1H = (prof.rollWeapons1H ~= false)
+    MyAutoRollerCharDB.rollWeaponsOH = (prof.rollWeaponsOH ~= false)
+    MyAutoRollerCharDB.rollWeapons2H = (prof.rollWeapons2H ~= false)
+    MyAutoRollerCharDB.rollWeaponsRanged = (prof.rollWeaponsRanged ~= false)
     InvalidateScoreCaches()
 
     if profileDropdown and UIDropDownMenu_SetText then
@@ -417,6 +434,10 @@ local function CreateNewProfile(profileName, copyFromCurrent)
         minWeaponSpeed1H = 0.00,
         minWeaponSpeed2H = 0.00,
         minWeaponSpeedRanged = 0.00,
+        rollWeapons1H = true,
+        rollWeaponsOH = true,
+        rollWeapons2H = true,
+        rollWeaponsRanged = true,
     }
 
     local curProf = copyFromCurrent and MyAutoRollerCharDB.profiles[MyAutoRollerCharDB.currentProfile]
@@ -426,6 +447,10 @@ local function CreateNewProfile(profileName, copyFromCurrent)
         newProf.minWeaponSpeed1H = curProf.minWeaponSpeed1H or 0.00
         newProf.minWeaponSpeed2H = curProf.minWeaponSpeed2H or 0.00
         newProf.minWeaponSpeedRanged = curProf.minWeaponSpeedRanged or 0.00
+        newProf.rollWeapons1H = (curProf.rollWeapons1H ~= false)
+        newProf.rollWeaponsOH = (curProf.rollWeaponsOH ~= false)
+        newProf.rollWeapons2H = (curProf.rollWeapons2H ~= false)
+        newProf.rollWeaponsRanged = (curProf.rollWeaponsRanged ~= false)
     else
         for _, conf in ipairs(STATS_CONFIG) do
             newProf.statWeights[conf.key] = 0
@@ -478,6 +503,10 @@ local function ResetCurrentProfile()
     prof.minWeaponSpeed1H = 0.00
     prof.minWeaponSpeed2H = 0.00
     prof.minWeaponSpeedRanged = 0.00
+    prof.rollWeapons1H = true
+    prof.rollWeaponsOH = true
+    prof.rollWeapons2H = true
+    prof.rollWeaponsRanged = true
     for _, conf in ipairs(STATS_CONFIG) do
         prof.statWeights[conf.key] = 0
         prof.statEnabled[conf.key] = true
@@ -486,6 +515,10 @@ local function ResetCurrentProfile()
     MyAutoRollerCharDB.minWeaponSpeed1H = 0.00
     MyAutoRollerCharDB.minWeaponSpeed2H = 0.00
     MyAutoRollerCharDB.minWeaponSpeedRanged = 0.00
+    MyAutoRollerCharDB.rollWeapons1H = true
+    MyAutoRollerCharDB.rollWeaponsOH = true
+    MyAutoRollerCharDB.rollWeapons2H = true
+    MyAutoRollerCharDB.rollWeaponsRanged = true
     InvalidateScoreCaches()
 
     if UpdateSubPanelUI then UpdateSubPanelUI() end
@@ -656,6 +689,10 @@ local function ImportPawnString(rawStr, overwriteExisting)
         minWeaponSpeed1H = 0.00,
         minWeaponSpeed2H = 0.00,
         minWeaponSpeedRanged = 0.00,
+        rollWeapons1H = true,
+        rollWeaponsOH = true,
+        rollWeapons2H = true,
+        rollWeaponsRanged = true,
     }
     for _, conf in ipairs(STATS_CONFIG) do
         local w = parsed.weights[conf.key] or 0
@@ -1000,7 +1037,7 @@ scrollFrame:SetPoint("TOPLEFT", 10, -118)
 scrollFrame:SetPoint("BOTTOMRIGHT", -30, 10)
 
 local scrollContent = CreateFrame("Frame", "MyAutoRollerStatScrollContent", scrollFrame)
-scrollContent:SetSize(620, 640)
+scrollContent:SetSize(620, 710)
 scrollFrame:SetScrollChild(scrollContent)
 
 -- Column Headers inside ScrollContent (3 distinct columns)
@@ -1128,13 +1165,48 @@ CreateStatControls(PHYSICAL_DPS_STATS, 5)
 CreateStatControls(TANK_STATS, 215)
 CreateStatControls(CASTER_HEALER_STATS, 425)
 
+-- Weapon Auto-Roll Toggle Checkboxes
+local weaponToggleHeader = scrollContent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+weaponToggleHeader:SetPoint("TOPLEFT", 10, -512)
+weaponToggleHeader:SetText("Weapon Auto-Roll Filters (Enable/Disable Need Rolling by Weapon Type):")
+
+local function CreateWeaponToggleCheckbox(name, label, x, y, dbKey)
+    local cb = CreateFrame("CheckButton", name, scrollContent, "UICheckButtonTemplate")
+    cb:SetSize(22, 22)
+    cb:SetPoint("TOPLEFT", x, y)
+
+    local lbl = scrollContent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    lbl:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    lbl:SetText(label)
+
+    cb:SetScript("OnClick", function(self)
+        local isChecked = self:GetChecked() and true or false
+        if MyAutoRollerCharDB then
+            MyAutoRollerCharDB[dbKey] = isChecked
+            local curProf = MyAutoRollerCharDB.profiles and MyAutoRollerCharDB.profiles[MyAutoRollerCharDB.currentProfile]
+            if curProf then
+                curProf[dbKey] = isChecked
+            end
+            InvalidateScoreCaches()
+            if UpdateLootTrackerUI then UpdateLootTrackerUI() end
+        end
+    end)
+
+    return cb
+end
+
+local cbRollWeapons1H = CreateWeaponToggleCheckbox("MyAutoRoller_CB_RollWeapons1H", "1H / Main-Hand", 10, -532, "rollWeapons1H")
+local cbRollWeaponsOH = CreateWeaponToggleCheckbox("MyAutoRoller_CB_RollWeaponsOH", "Off-Hand Weapons", 155, -532, "rollWeaponsOH")
+local cbRollWeapons2H = CreateWeaponToggleCheckbox("MyAutoRoller_CB_RollWeapons2H", "2H Weapons", 315, -532, "rollWeapons2H")
+local cbRollWeaponsRanged = CreateWeaponToggleCheckbox("MyAutoRoller_CB_RollWeaponsRanged", "Ranged / Thrown", 445, -532, "rollWeaponsRanged")
+
 -- Weapon Speed Filter Sub-panel Section
 local speedHeader = scrollContent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-speedHeader:SetPoint("TOPLEFT", 10, -512)
+speedHeader:SetPoint("TOPLEFT", 10, -568)
 speedHeader:SetText("Weapon Speed Filters (Minimum Required Weapon Speed):")
 
 local speedNote = scrollContent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-speedNote:SetPoint("TOPLEFT", 10, -528)
+speedNote:SetPoint("TOPLEFT", 10, -584)
 speedNote:SetText("Weapons faster than these minimum speeds are automatically disqualified (0.00 = Any Speed)")
 
 local function CreateSpeedControl(label, colCenterX, y, dbKey)
@@ -1219,9 +1291,9 @@ local sliderSpeed1H, ebSpeed1H
 local sliderSpeed2H, ebSpeed2H
 local sliderSpeedRanged, ebSpeedRanged
 
-sliderSpeed1H, ebSpeed1H = CreateSpeedControl("Min 1H/MH Speed:", 100, -550, "minWeaponSpeed1H")
-sliderSpeed2H, ebSpeed2H = CreateSpeedControl("Min 2H Speed:", 300, -550, "minWeaponSpeed2H")
-sliderSpeedRanged, ebSpeedRanged = CreateSpeedControl("Min Ranged Speed:", 500, -550, "minWeaponSpeedRanged")
+sliderSpeed1H, ebSpeed1H = CreateSpeedControl("Min 1H/MH Speed:", 100, -606, "minWeaponSpeed1H")
+sliderSpeed2H, ebSpeed2H = CreateSpeedControl("Min 2H Speed:", 300, -606, "minWeaponSpeed2H")
+sliderSpeedRanged, ebSpeedRanged = CreateSpeedControl("Min Ranged Speed:", 500, -606, "minWeaponSpeedRanged")
 
 UpdateSubPanelUI = function()
     if not MyAutoRollerCharDB then return end
@@ -1253,6 +1325,11 @@ UpdateSubPanelUI = function()
         if isEnabled == nil then isEnabled = true end
         cb:SetChecked(isEnabled)
     end
+
+    if cbRollWeapons1H then cbRollWeapons1H:SetChecked(MyAutoRollerCharDB.rollWeapons1H ~= false) end
+    if cbRollWeaponsOH then cbRollWeaponsOH:SetChecked(MyAutoRollerCharDB.rollWeaponsOH ~= false) end
+    if cbRollWeapons2H then cbRollWeapons2H:SetChecked(MyAutoRollerCharDB.rollWeapons2H ~= false) end
+    if cbRollWeaponsRanged then cbRollWeaponsRanged:SetChecked(MyAutoRollerCharDB.rollWeaponsRanged ~= false) end
 
     isProgrammaticSpeed = true
     if sliderSpeed1H and ebSpeed1H then
@@ -1571,6 +1648,24 @@ SlashCmdList["MYAUTOROLLER"] = function(msg)
         print(string.format("  - BoP Safety (Skip BoP Manual): %s", tostring(MyAutoRollerDB and MyAutoRollerDB.bopSafety)))
         print(string.format("  - Pass if Not an Upgrade: %s", tostring(MyAutoRollerDB and MyAutoRollerDB.passIfNotUpgrade)))
         print(string.format("  - Loot Tracker Window: %s", tostring(MyAutoRollerDB and MyAutoRollerDB.showLootTracker)))
+        print(string.format("  - Tooltip Stat Conversions: %s", tostring(MyAutoRollerDB and MyAutoRollerDB.showStatConversions ~= false)))
+
+        local tParts = {}
+        local tLabels = {
+            { "intToSP", "Int->SP" }, { "spiToSP", "Spi->SP" }, { "strToSP", "Str->SP" },
+            { "agiToSP", "Agi->SP" }, { "stamToSP", "Stam->SP" }, { "intToAP", "Int->AP" },
+            { "stamToAP", "Stam->AP" }, { "agiToHeal", "Agi->Heal" }, { "intToHeal", "Int->Heal" },
+        }
+        for _, entry in ipairs(tLabels) do
+            local mult = playerTalentConv[entry[1]]
+            if mult and mult > 0 then
+                table.insert(tParts, string.format("%s %d%%", entry[2], math.floor(mult * 100 + 0.5)))
+            end
+        end
+        print(string.format("  - Talent Conversions: %s", #tParts > 0 and table.concat(tParts, ", ") or "None detected"))
+        if #playerTalentConvSources > 0 then
+            print(string.format("  - Talent Conversion Sources: %s", table.concat(playerTalentConvSources, "; ")))
+        end
         
         local activeWeights = {}
         if MyAutoRollerCharDB and MyAutoRollerCharDB.statWeights then
@@ -2536,9 +2631,19 @@ end
 local function HasDisqualifiedStat(itemLink)
     if not itemLink or not MyAutoRollerCharDB then return false, nil end
 
-    -- Check Weapon Speed Filters (Min 1H Speed / Min 2H Speed / Min Ranged Speed)
+    -- Check Weapon Auto-Roll Toggles & Weapon Speed Filters
     local _, _, _, itemEquipLoc, _, classID = GetItemInfoInstant(itemLink)
     if classID == 2 then
+        if itemEquipLoc == "INVTYPE_2HWEAPON" and MyAutoRollerCharDB.rollWeapons2H == false then
+            return true, "2H Weapons Disabled"
+        elseif (itemEquipLoc == "INVTYPE_WEAPON" or itemEquipLoc == "INVTYPE_WEAPONMAINHAND") and MyAutoRollerCharDB.rollWeapons1H == false then
+            return true, "1H/MH Weapons Disabled"
+        elseif itemEquipLoc == "INVTYPE_WEAPONOFFHAND" and MyAutoRollerCharDB.rollWeaponsOH == false then
+            return true, "Off-Hand Weapons Disabled"
+        elseif (itemEquipLoc == "INVTYPE_RANGED" or itemEquipLoc == "INVTYPE_RANGEDRIGHT" or itemEquipLoc == "INVTYPE_THROWN") and MyAutoRollerCharDB.rollWeaponsRanged == false then
+            return true, "Ranged Weapons Disabled"
+        end
+
         local speed = GetItemWeaponSpeed(itemLink)
         if speed then
             if itemEquipLoc == "INVTYPE_2HWEAPON" then
@@ -2662,14 +2767,14 @@ local function GetPlayerPrimaryArmorSubclass(pClass)
     elseif pClass == "ROGUE" or pClass == "DRUID" or pClass == "MONK" or pClass == "DEMONHUNTER" then
         return 2, "Leather"
     elseif pClass == "HUNTER" or pClass == "SHAMAN" or pClass == "EVOKER" then
-        local knowsMail = (level >= 40) or (IsSpellKnown and IsSpellKnown(8737))
+        local knowsMail = (pClass == "EVOKER") or (level >= 40)
         if knowsMail then
             return 3, "Mail"
         else
             return 2, "Leather"
         end
     elseif pClass == "WARRIOR" or pClass == "PALADIN" then
-        local knowsPlate = (level >= 40) or (IsSpellKnown and IsSpellKnown(750))
+        local knowsPlate = (level >= 40)
         if knowsPlate then
             return 4, "Plate"
         else
@@ -2912,7 +3017,20 @@ local function IsItemUsableByClass(itemLink)
         if pClass == "HUNTER" or pClass == "WARRIOR" or pClass == "ROGUE" or pClass == "DEATHKNIGHT" then
             return false, "Held In Off-Hand"
         end
+        local offHandLink = GetInventoryItemLink("player", 17)
+        if offHandLink then
+            local _, _, _, ohLoc = GetItemInfoInstant(offHandLink)
+            if ohLoc == "INVTYPE_SHIELD" then
+                return false, "Held In Off-Hand (Shield Equipped)"
+            end
+        end
         if pClass == "SHAMAN" or pClass == "PALADIN" or pClass == "DRUID" then
+            local blockRWeight = GetStatWeight("ITEM_MOD_BLOCK_RATING_SHORT")
+            local blockVWeight = GetStatWeight("ITEM_MOD_BLOCK_VALUE_SHORT")
+            local defWeight = GetStatWeight("ITEM_MOD_DEFENSE_SKILL_RATING_SHORT")
+            if blockRWeight > 0 or blockVWeight > 0 or defWeight > 0 then
+                return false, "Held In Off-Hand (Tank Spec)"
+            end
             local meleeDpsWeight = GetStatWeight("ITEM_MOD_WEAPON_DPS_SHORT")
             local apWeight = GetStatWeight("ITEM_MOD_ATTACK_POWER_SHORT")
             local agiWeight = GetStatWeight("ITEM_MOD_AGILITY_SHORT")
@@ -3146,6 +3264,593 @@ local function CheckIsUpgrade(itemLink, itemEquipLoc)
     return false, newScore, minEquippedScore, nil
 end
 
+-- Fast, zero-scan Stat Conversion Engine (uses GetItemStats + player rating ratios + cache)
+local function GetCombatRatingScale(level)
+    level = math.max(10, level or 1)
+    if level <= 60 then
+        return (level - 8) / 52
+    elseif level <= 70 then
+        return 82 / (262 - 3 * level)
+    else
+        return (82 / 52) * ((131 / 63) ^ ((level - 70) / 10))
+    end
+end
+
+local function ConvertRatingToValue(ratingVal, crConst, baseAt60, level)
+    if GetCombatRating and GetCombatRatingBonus and crConst then
+        local ok1, curR = pcall(GetCombatRating, crConst)
+        local ok2, curB = pcall(GetCombatRatingBonus, crConst)
+        if ok1 and ok2 and curR and curR > 0 and curB and curB > 0 then
+            return ratingVal * (curB / curR)
+        end
+    end
+    return ratingVal / (baseAt60 * GetCombatRatingScale(level))
+end
+
+local function ScaleStatPerPercent(base60, base70, level)
+    level = math.max(10, level or 60)
+    if level <= 60 then
+        return base60 * math.max(level / 60, 0.15)
+    elseif level <= 70 then
+        return base60 + (base70 - base60) * ((level - 60) / 10)
+    else
+        return base70 * (1 + (level - 70) * 0.108)
+    end
+end
+
+local AGI_PER_CRIT = {
+    WARRIOR = {20, 33}, PALADIN = {20, 25}, ROGUE = {29, 40}, HUNTER = {53, 40},
+    SHAMAN = {20, 25}, DRUID = {20, 25}, DEATHKNIGHT = {20, 33},
+}
+local AGI_PER_DODGE = {
+    WARRIOR = {20, 30}, PALADIN = {20, 25}, ROGUE = {14.5, 20}, HUNTER = {26.5, 25},
+    SHAMAN = {20, 25}, DRUID = {20, 14.7}, MAGE = {20, 25}, PRIEST = {20, 25},
+    WARLOCK = {20, 25}, DEATHKNIGHT = {20, 30},
+}
+local INT_PER_SPELL_CRIT = {
+    MAGE = {59.5, 80}, PRIEST = {59.2, 80}, WARLOCK = {60.6, 81.9},
+    PALADIN = {54.0, 80.05}, SHAMAN = {59.5, 80}, DRUID = {60.0, 80}, HUNTER = {60.0, 80},
+}
+
+local TALENT_STAT_TO_SUFFIX = {
+    intellect = "int",
+    spirit = "spi",
+    strength = "str",
+    agility = "agi",
+    stamina = "stam",
+}
+
+local function ParseTalentConversionText(text, sourceLabel)
+    if not text or text == "" then return end
+    local low = string.lower(text)
+    low = string.gsub(low, "total%s+", "")
+    low = string.gsub(low, "current%s+", "")
+    low = string.gsub(low, "base%s+", "")
+    low = string.gsub(low, "an amount%s+", "")
+
+    local function AddConv(statWord, targetSuffix, pctStr)
+        local keyPrefix = TALENT_STAT_TO_SUFFIX[statWord]
+        local pct = tonumber(pctStr)
+        if keyPrefix and pct and pct > 0 then
+            local k = keyPrefix .. targetSuffix
+            playerTalentConv[k] = (playerTalentConv[k] or 0) + (pct / 100)
+            table.insert(playerTalentConvSources, string.format("%s: %s %s%%", sourceLabel or "?", k, pctStr))
+        end
+    end
+
+    local function ParseSegment(seg)
+        if not seg or seg == "" then return end
+        local pct, statWord = string.match(seg, "(%d+%.?%d*)%%%s+of%s+your%s+(%a+)%s+into%s+spell%s+power")
+        if pct and statWord then
+            AddConv(statWord, "ToSP", pct)
+            return
+        end
+
+        pct, statWord = string.match(seg, "spell%s+power.-by%s+up%s+to%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "spell%s+power.-by%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "spell%s+power.-equal%s+to%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "spell%s+damage%s+and%s+healing.-by%s+up%s+to%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "spell%s+damage%s+and%s+healing.-by%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "healing%s+and%s+spell%s+damage.-by%s+up%s+to%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            or string.match(seg, "healing%s+and%s+spell%s+damage.-by%s+(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+        if pct and statWord then
+            AddConv(statWord, "ToSP", pct)
+            return
+        end
+
+        if string.find(seg, "spell power", 1, true) or string.find(seg, "spell damage", 1, true) then
+            local fp, fs = string.match(seg, "(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            if fp and fs then
+                AddConv(fs, "ToSP", fp)
+                return
+            end
+            local rs, rp = string.match(seg, "your%s+(%a+)[^%.]+by%s+(%d+%.?%d*)%%")
+                or string.match(seg, "(%a+)%s+increases[^%.]+by%s+(%d+%.?%d*)%%")
+            if rs and rp then
+                AddConv(rs, "ToSP", rp)
+                return
+            end
+        elseif string.find(seg, "healing", 1, true) then
+            local hp, hs = string.match(seg, "(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            if hp and hs then
+                AddConv(hs, "ToHeal", hp)
+                return
+            end
+            local rs, rp = string.match(seg, "your%s+(%a+)[^%.]+by%s+(%d+%.?%d*)%%")
+                or string.match(seg, "(%a+)%s+increases[^%.]+by%s+(%d+%.?%d*)%%")
+            if rs and rp then
+                AddConv(rs, "ToHeal", rp)
+                return
+            end
+        elseif string.find(seg, "attack power", 1, true) then
+            local ap, as = string.match(seg, "(%d+%.?%d*)%%%s+of%s+your%s+(%a+)")
+            if ap and as then
+                AddConv(as, "ToAP", ap)
+                return
+            end
+            local rs, rp = string.match(seg, "your%s+(%a+)[^%.]+by%s+(%d+%.?%d*)%%")
+                or string.match(seg, "(%a+)%s+increases[^%.]+by%s+(%d+%.?%d*)%%")
+            if rs and rp then
+                AddConv(rs, "ToAP", rp)
+                return
+            end
+        end
+    end
+
+    -- Check line-by-line (and sentence-by-sentence, preserving decimal dots) so multi-effect talents don't cross-match
+    for line in string.gmatch(low, "[^\n]+") do
+        local safeLine = string.gsub(line, "(%d)%.(%d)", "%1__DOT__%2")
+        for seg in string.gmatch(safeLine, "[^%.]+") do
+            seg = string.gsub(seg, "__DOT__", ".")
+            ParseSegment(strtrim(seg))
+        end
+    end
+end
+
+local function GetSafeSpellDescription(spellID)
+    if not spellID then return nil end
+    if _G.C_Spell and _G.C_Spell.GetSpellDescription then
+        local ok, desc = pcall(_G.C_Spell.GetSpellDescription, spellID)
+        if ok and desc and desc ~= "" then return desc end
+    end
+    if _G.GetSpellDescription then
+        local ok, desc = pcall(_G.GetSpellDescription, spellID)
+        if ok and desc and desc ~= "" then return desc end
+    end
+    return nil
+end
+
+local function ScanPlayerTalentConversions()
+    wipe(playerTalentConv)
+    wipe(playerTalentConvSources)
+    local seenNames = {}
+
+    -- Path A: Classic / TBC / WotLK / WoWF Classic Talents
+    if GetNumTalentTabs and GetNumTalents and GetTalentInfo then
+        local okTabs, numTabs = pcall(GetNumTalentTabs)
+        if okTabs and numTabs and numTabs > 0 then
+            for tab = 1, numTabs do
+                local okNum, numTalents = pcall(GetNumTalents, tab)
+                if okNum and numTalents then
+                    for idx = 1, numTalents do
+                        local okInfo, r1, _, _, _, r5 = pcall(GetTalentInfo, tab, idx)
+                        local tName, rank
+                        if okInfo then
+                            if type(r1) == "table" then
+                                tName = r1.name
+                                rank = r1.currentRank or r1.rank or 0
+                            else
+                                tName = r1
+                                rank = r5
+                            end
+                        end
+                        if okInfo and rank and rank > 0 then
+                            local keyName = tName and string.lower(tName) or (tab .. ":" .. idx)
+                            if not seenNames[keyName] then
+                                local lines = {}
+
+                                -- 1. Classic 2-arg SetTalent(tab, idx) first (avoids 12.x 1-arg C_TooltipInfo.GetTalent(talentID) mismatch)
+                                if not tooltipScanner and CreateFrame then
+                                    tooltipScanner = CreateFrame("GameTooltip", "MyAutoRollerScanTooltip", UIParent or WorldFrame, "GameTooltipTemplate")
+                                end
+                                if tooltipScanner and tooltipScanner.SetTalent then
+                                    tooltipScanner:Hide()
+                                    tooltipScanner:SetOwner(UIParent or WorldFrame, "ANCHOR_NONE")
+                                    tooltipScanner:ClearLines()
+                                    pcall(tooltipScanner.SetTalent, tooltipScanner, tab, idx)
+                                    local numLines = tooltipScanner:NumLines() or 0
+                                    for i = 1, numLines do
+                                        local leftObj = _G["MyAutoRollerScanTooltipTextLeft" .. i]
+                                        local txt = leftObj and leftObj:GetText()
+                                        if txt and txt ~= "" then
+                                            if string.find(string.lower(txt), "^next rank:") then
+                                                break
+                                            end
+                                            table.insert(lines, txt)
+                                        end
+                                    end
+                                    tooltipScanner:Hide()
+                                end
+
+                                -- 2. Fallback via GetTalentLink(tab, idx)
+                                if #lines < 2 and GetTalentLink then
+                                    local okLink, tLink = pcall(GetTalentLink, tab, idx)
+                                    if okLink and tLink and tLink ~= "" then
+                                        local linkLines = GetItemTooltipLines(tLink)
+                                        if linkLines and #linkLines >= 2 then
+                                            lines = {}
+                                            for _, ll in ipairs(linkLines) do
+                                                if ll.left and ll.left ~= "" then
+                                                    if string.find(string.lower(ll.left), "^next rank:") then
+                                                        break
+                                                    end
+                                                    table.insert(lines, ll.left)
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+
+                                -- 3. Fallback via C_TooltipInfo.GetTalent (only accept if first line matches tName)
+                                if #lines < 2 and _G.C_TooltipInfo and _G.C_TooltipInfo.GetTalent then
+                                    local okTT, data = pcall(_G.C_TooltipInfo.GetTalent, tab, idx)
+                                    if okTT and data and data.lines then
+                                        local candLines = {}
+                                        for _, line in ipairs(data.lines) do
+                                            if _G.TooltipUtil and _G.TooltipUtil.SurfaceArgs then
+                                                pcall(_G.TooltipUtil.SurfaceArgs, line)
+                                            end
+                                            local txt = line.leftText or line.text
+                                            if txt and txt ~= "" then
+                                                if string.find(string.lower(txt), "^next rank:") then
+                                                    break
+                                                end
+                                                table.insert(candLines, txt)
+                                            end
+                                        end
+                                        if #candLines >= 2 and (not tName or (candLines[1] and string.find(string.lower(candLines[1]), string.lower(tName), 1, true))) then
+                                            lines = candLines
+                                        end
+                                    end
+                                end
+
+                                if #lines > 0 then
+                                    seenNames[keyName] = true
+                                    ParseTalentConversionText(table.concat(lines, "\n"), (tName or ("Tab" .. tab .. ":" .. idx)) .. " (Path A)")
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Path B: Modern 11.x/12.x C_ClassTalents + C_Traits
+    if _G.C_ClassTalents and _G.C_ClassTalents.GetActiveConfigID and _G.C_Traits then
+        local okCfg, configID = pcall(_G.C_ClassTalents.GetActiveConfigID)
+        if okCfg and configID then
+            local okInfo, configInfo = pcall(_G.C_Traits.GetConfigInfo, configID)
+            if okInfo and configInfo and configInfo.treeIDs then
+                for _, treeID in ipairs(configInfo.treeIDs) do
+                    local okNodes, nodeIDs = pcall(_G.C_Traits.GetTreeNodes, treeID)
+                    if okNodes and nodeIDs then
+                        for _, nodeID in ipairs(nodeIDs) do
+                            local okNode, nodeInfo = pcall(_G.C_Traits.GetNodeInfo, configID, nodeID)
+                            if okNode and nodeInfo and nodeInfo.ranksPurchased and nodeInfo.ranksPurchased > 0 and nodeInfo.activeEntry and nodeInfo.activeEntry.entryID then
+                                local entryID = nodeInfo.activeEntry.entryID
+                                local rank = nodeInfo.currentRank or nodeInfo.ranksPurchased
+                                local okEntry, entryInfo = pcall(_G.C_Traits.GetEntryInfo, configID, entryID)
+                                local defID = okEntry and entryInfo and entryInfo.definitionID
+                                if defID then
+                                    local okDef, defInfo = pcall(_G.C_Traits.GetDefinitionInfo, defID)
+                                    local spellID = okDef and defInfo and defInfo.spellID
+                                    if spellID then
+                                        local sName = (_G.C_Spell and _G.C_Spell.GetSpellName and _G.C_Spell.GetSpellName(spellID)) or (GetSpellInfo and GetSpellInfo(spellID))
+                                        local keyName = sName and string.lower(sName) or tostring(spellID)
+                                        if not seenNames[keyName] then
+                                            local tLines = {}
+                                            if _G.C_TooltipInfo and _G.C_TooltipInfo.GetTraitEntry then
+                                                local okTT, data = pcall(_G.C_TooltipInfo.GetTraitEntry, entryID, rank)
+                                                if okTT and data and data.lines then
+                                                    for _, line in ipairs(data.lines) do
+                                                        if _G.TooltipUtil and _G.TooltipUtil.SurfaceArgs then
+                                                            pcall(_G.TooltipUtil.SurfaceArgs, line)
+                                                        end
+                                                        local txt = line.leftText or line.text
+                                                        if txt and txt ~= "" then
+                                                            if string.find(string.lower(txt), "^next rank:") then
+                                                                break
+                                                            end
+                                                            table.insert(tLines, txt)
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                            if #tLines == 0 then
+                                                if not tooltipScanner and CreateFrame then
+                                                    tooltipScanner = CreateFrame("GameTooltip", "MyAutoRollerScanTooltip", UIParent or WorldFrame, "GameTooltipTemplate")
+                                                end
+                                                if tooltipScanner and tooltipScanner.SetTraitEntry then
+                                                    tooltipScanner:Hide()
+                                                    tooltipScanner:SetOwner(UIParent or WorldFrame, "ANCHOR_NONE")
+                                                    tooltipScanner:ClearLines()
+                                                    pcall(tooltipScanner.SetTraitEntry, tooltipScanner, entryID, rank)
+                                                    local numLines = tooltipScanner:NumLines() or 0
+                                                    for i = 1, numLines do
+                                                        local leftObj = _G["MyAutoRollerScanTooltipTextLeft" .. i]
+                                                        local txt = leftObj and leftObj:GetText()
+                                                        if txt and txt ~= "" then
+                                                            if string.find(string.lower(txt), "^next rank:") then
+                                                                break
+                                                            end
+                                                            table.insert(tLines, txt)
+                                                        end
+                                                    end
+                                                    tooltipScanner:Hide()
+                                                end
+                                            end
+
+                                            local desc = (#tLines > 0) and table.concat(tLines, "\n") or GetSafeSpellDescription(spellID)
+                                            if desc then
+                                                seenNames[keyName] = true
+                                                ParseTalentConversionText(desc, (sName or tostring(spellID)) .. " (Path B)")
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Path C: Spellbook Passive Fallback (only if Paths A & B found nothing)
+    if next(playerTalentConv) == nil then
+        if _G.C_SpellBook and _G.C_SpellBook.GetNumSpellBookSkillLines and _G.C_SpellBook.GetSpellBookSkillLineInfo and _G.C_SpellBook.GetSpellBookItemInfo then
+            local okLines, numLines = pcall(_G.C_SpellBook.GetNumSpellBookSkillLines)
+            local bank = (_G.Enum and _G.Enum.SpellBookSpellBank and _G.Enum.SpellBookSpellBank.Player) or 0
+            if okLines and numLines then
+                for lineIdx = 1, numLines do
+                    local okSL, slInfo = pcall(_G.C_SpellBook.GetSpellBookSkillLineInfo, lineIdx)
+                    if okSL and slInfo and slInfo.numSpellBookItems then
+                        local startIdx = (slInfo.itemIndexOffset or 0) + 1
+                        local endIdx = (slInfo.itemIndexOffset or 0) + slInfo.numSpellBookItems
+                        for slot = startIdx, endIdx do
+                            local okItem, itemInfo = pcall(_G.C_SpellBook.GetSpellBookItemInfo, slot, bank)
+                            if okItem and itemInfo and itemInfo.isPassive and itemInfo.spellID then
+                                local sName = itemInfo.name
+                                local keyName = sName and string.lower(sName) or tostring(itemInfo.spellID)
+                                if not seenNames[keyName] then
+                                    local desc = GetSafeSpellDescription(itemInfo.spellID)
+                                    if desc then
+                                        seenNames[keyName] = true
+                                        ParseTalentConversionText(desc, (sName or tostring(itemInfo.spellID)) .. " (Path C)")
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        elseif GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo then
+            local okTabs, numTabs = pcall(GetNumSpellTabs)
+            if okTabs and numTabs then
+                local bookType = _G.BOOKTYPE_SPELL or "spell"
+                for tab = 1, numTabs do
+                    local okTab, _, _, offset, numSlots = pcall(GetSpellTabInfo, tab)
+                    if okTab and offset and numSlots then
+                        for slot = offset + 1, offset + numSlots do
+                            local okType, itemType, spellID = pcall(GetSpellBookItemInfo, slot, bookType)
+                            local isPassive = IsPassiveSpell and IsPassiveSpell(slot, bookType)
+                            if okType and itemType == "SPELL" and spellID and isPassive then
+                                local sName = GetSpellInfo and GetSpellInfo(spellID)
+                                local keyName = sName and string.lower(sName) or tostring(spellID)
+                                if not seenNames[keyName] then
+                                    local desc = GetSafeSpellDescription(spellID)
+                                    if desc then
+                                        seenNames[keyName] = true
+                                        ParseTalentConversionText(desc, (sName or tostring(spellID)) .. " (Path C)")
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    InvalidateTooltipCache()
+end
+
+local function GetInlineStatConversionSuffix(lineText)
+    if not lineText or lineText == "" then return nil end
+    local cached = statConversionCache[lineText]
+    if cached ~= nil then
+        return cached ~= false and cached or nil
+    end
+
+    local level = UnitLevel and UnitLevel("player") or 60
+    local pClass
+    if UnitClass then
+        local _, c = UnitClass("player")
+        pClass = c
+    end
+
+    local parts = {}
+    local numStr, statWord = string.match(lineText, "^%+(%d+)%s+(%a+)")
+    if numStr and statWord then
+        local val = tonumber(numStr)
+        local lw = string.lower(statWord)
+        if lw == "stamina" then
+            table.insert(parts, string.format("+%d HP", math.floor(val * 10 + 0.5)))
+            if playerTalentConv.stamToSP and playerTalentConv.stamToSP > 0 then
+                table.insert(parts, string.format("+%.1f SP", val * playerTalentConv.stamToSP))
+            end
+            if playerTalentConv.stamToAP and playerTalentConv.stamToAP > 0 then
+                table.insert(parts, string.format("+%.1f AP", val * playerTalentConv.stamToAP))
+            end
+        elseif lw == "intellect" then
+            table.insert(parts, string.format("+%d Mana", math.floor(val * 15 + 0.5)))
+            local intT = pClass and INT_PER_SPELL_CRIT[pClass]
+            if intT then
+                local sc = val / ScaleStatPerPercent(intT[1], intT[2], level)
+                table.insert(parts, string.format("+%.2f%% Spell Crit", sc))
+            end
+            if playerTalentConv.intToSP and playerTalentConv.intToSP > 0 then
+                table.insert(parts, string.format("+%.1f SP", val * playerTalentConv.intToSP))
+            end
+            if playerTalentConv.intToHeal and playerTalentConv.intToHeal > 0 then
+                table.insert(parts, string.format("+%.1f Heal", val * playerTalentConv.intToHeal))
+            end
+            if playerTalentConv.intToAP and playerTalentConv.intToAP > 0 then
+                table.insert(parts, string.format("+%.1f AP", val * playerTalentConv.intToAP))
+            end
+        elseif lw == "spirit" then
+            if playerTalentConv.spiToSP and playerTalentConv.spiToSP > 0 then
+                table.insert(parts, string.format("+%.1f SP", val * playerTalentConv.spiToSP))
+            end
+        elseif lw == "strength" then
+            local apPerStr = (pClass == "WARRIOR" or pClass == "PALADIN" or pClass == "SHAMAN" or pClass == "DRUID" or pClass == "DEATHKNIGHT") and 2 or 1
+            table.insert(parts, string.format("+%d AP", math.floor(val * apPerStr + 0.5)))
+            if pClass == "WARRIOR" or pClass == "PALADIN" or pClass == "SHAMAN" then
+                local bv = val / 20
+                if bv >= 0.1 then
+                    table.insert(parts, string.format("+%.1f BV", bv))
+                end
+            end
+            if playerTalentConv.strToSP and playerTalentConv.strToSP > 0 then
+                table.insert(parts, string.format("+%.1f SP", val * playerTalentConv.strToSP))
+            end
+        elseif lw == "agility" then
+            table.insert(parts, string.format("+%d Armor", math.floor(val * 2 + 0.5)))
+            if pClass == "ROGUE" then
+                table.insert(parts, string.format("+%d AP", math.floor(val + 0.5)))
+            elseif pClass == "HUNTER" then
+                table.insert(parts, string.format("+%d RAP", math.floor(val * 2 + 0.5)))
+            end
+            local critT = pClass and AGI_PER_CRIT[pClass]
+            if critT then
+                local critPct = val / ScaleStatPerPercent(critT[1], critT[2], level)
+                table.insert(parts, string.format("+%.2f%% Crit", critPct))
+            end
+            local dodgeT = pClass and AGI_PER_DODGE[pClass]
+            if dodgeT then
+                local dodgePct = val / ScaleStatPerPercent(dodgeT[1], dodgeT[2], level)
+                table.insert(parts, string.format("+%.2f%% Dodge", dodgePct))
+            end
+            if playerTalentConv.agiToSP and playerTalentConv.agiToSP > 0 then
+                table.insert(parts, string.format("+%.1f SP", val * playerTalentConv.agiToSP))
+            end
+            if playerTalentConv.agiToHeal and playerTalentConv.agiToHeal > 0 then
+                table.insert(parts, string.format("+%.1f Heal", val * playerTalentConv.agiToHeal))
+            end
+        end
+    else
+        local low = string.lower(lineText)
+        if string.find(low, "defense", 1, true) or string.find(low, "rating", 1, true) then
+            local flatDef = tonumber(string.match(low, "increased defense %+(%d+)"))
+            if flatDef and flatDef > 0 then
+                local defPct = flatDef * 0.04
+                table.insert(parts, string.format("+%.2f%% D/P/B, -%.2f%% Crit Taken", defPct, defPct))
+            end
+            local defR = tonumber(string.match(low, "defense rating by (%d+)"))
+            if defR and defR > 0 then
+                local defSkill = ConvertRatingToValue(defR, _G.CR_DEFENSE_SKILL, 1.5, level)
+                table.insert(parts, string.format("+%.1f Def (+%.2f%% D/P/B)", defSkill, defSkill * 0.04))
+            end
+            local spHitR = tonumber(string.match(low, "spell hit rating by (%d+)"))
+            if spHitR and spHitR > 0 then
+                table.insert(parts, string.format("+%.2f%% Spell Hit", ConvertRatingToValue(spHitR, _G.CR_HIT_SPELL, 8.0, level)))
+            else
+                local hitR = tonumber(string.match(low, "hit rating by (%d+)"))
+                if hitR and hitR > 0 then
+                    table.insert(parts, string.format("+%.2f%% Hit", ConvertRatingToValue(hitR, _G.CR_HIT_MELEE, 10.0, level)))
+                end
+            end
+            local spCritR = tonumber(string.match(low, "spell critical strike rating by (%d+)"))
+            if spCritR and spCritR > 0 then
+                table.insert(parts, string.format("+%.2f%% Spell Crit", ConvertRatingToValue(spCritR, _G.CR_CRIT_SPELL, 14.0, level)))
+            else
+                local critR = tonumber(string.match(low, "critical strike rating by (%d+)"))
+                if critR and critR > 0 then
+                    table.insert(parts, string.format("+%.2f%% Crit", ConvertRatingToValue(critR, _G.CR_CRIT_MELEE, 14.0, level)))
+                end
+            end
+            local spHasteR = tonumber(string.match(low, "spell haste rating by (%d+)"))
+            if spHasteR and spHasteR > 0 then
+                table.insert(parts, string.format("+%.2f%% Spell Haste", ConvertRatingToValue(spHasteR, _G.CR_HASTE_SPELL, 10.0, level)))
+            else
+                local hasteR = tonumber(string.match(low, "haste rating by (%d+)"))
+                if hasteR and hasteR > 0 then
+                    table.insert(parts, string.format("+%.2f%% Haste", ConvertRatingToValue(hasteR, _G.CR_HASTE_MELEE, 10.0, level)))
+                end
+            end
+            local dodgeR = tonumber(string.match(low, "dodge rating by (%d+)"))
+            if dodgeR and dodgeR > 0 then
+                table.insert(parts, string.format("+%.2f%% Dodge", ConvertRatingToValue(dodgeR, _G.CR_DODGE, 12.0, level)))
+            end
+            local parryR = tonumber(string.match(low, "parry rating by (%d+)"))
+            if parryR and parryR > 0 then
+                table.insert(parts, string.format("+%.2f%% Parry", ConvertRatingToValue(parryR, _G.CR_PARRY, 15.0, level)))
+            end
+            local blockR = tonumber(string.match(low, "block rating by (%d+)"))
+            if blockR and blockR > 0 then
+                table.insert(parts, string.format("+%.2f%% Block", ConvertRatingToValue(blockR, _G.CR_BLOCK, 5.0, level)))
+            end
+            local expR = tonumber(string.match(low, "expertise rating by (%d+)"))
+            if expR and expR > 0 then
+                table.insert(parts, string.format("+%.1f Exp", ConvertRatingToValue(expR, _G.CR_EXPERTISE, 2.5, level)))
+            end
+            local arpR = tonumber(string.match(low, "armor penetration rating by (%d+)"))
+            if arpR and arpR > 0 then
+                table.insert(parts, string.format("+%.2f%% ArP", ConvertRatingToValue(arpR, _G.CR_ARMOR_PENETRATION, 10.0, level)))
+            end
+            local resilR = tonumber(string.match(low, "resilience rating by (%d+)"))
+            if resilR and resilR > 0 then
+                table.insert(parts, string.format("+%.2f%% Resil", ConvertRatingToValue(resilR, _G.CR_CRIT_TAKEN_MELEE, 25.0, level)))
+            end
+        end
+    end
+
+    local result = #parts > 0 and (" |cff66ccff(" .. table.concat(parts, ", ") .. ")|r") or false
+    if statConversionCacheCount >= 400 then
+        wipe(statConversionCache)
+        statConversionCacheCount = 0
+    end
+    statConversionCache[lineText] = result
+    statConversionCacheCount = statConversionCacheCount + 1
+
+    return result ~= false and result or nil
+end
+
+local function ApplyInlineStatConversions(tooltip)
+    local ttName = tooltip.GetName and tooltip:GetName()
+    local numLines = tooltip.NumLines and tooltip:NumLines() or 0
+    if not ttName or numLines < 2 then return end
+
+    for i = 2, numLines do
+        local leftLine = _G[ttName .. "TextLeft" .. i]
+        local txt = leftLine and leftLine:GetText()
+        if txt then
+            if string.find(txt, "^Durability") or string.find(txt, "^Requires Level")
+                or string.find(txt, "^Sell Price") or string.find(txt, "^MyAutoRoller Score:")
+                or string.find(txt, "^If you replace") then
+                break
+            end
+            if not string.find(txt, "|cff66ccff(", 1, true) then
+                local suffix = GetInlineStatConversionSuffix(txt)
+                if suffix then
+                    leftLine:SetText(txt .. suffix)
+                end
+            end
+        end
+    end
+end
+
 local function IsAllowedTooltip(tooltip)
     return tooltip == GameTooltip
         or tooltip == ItemRefTooltip
@@ -3195,6 +3900,10 @@ local function OnTooltipSetItemCallback(tooltip, data)
                 return
             end
         end
+    end
+
+    if MyAutoRollerDB and MyAutoRollerDB.showStatConversions ~= false then
+        ApplyInlineStatConversions(tooltip)
     end
 
     local isUsable, unUsableReason, isDisqualified, disqStat, score = GetCachedItemEvaluation(link)
@@ -3648,9 +4357,12 @@ eventFrame:RegisterEvent("START_LOOT_ROLL")
 eventFrame:RegisterEvent("CANCEL_LOOT_ROLL")
 eventFrame:RegisterEvent("LOOT_ROLLS_COMPLETE")
 eventFrame:RegisterEvent("CHAT_MSG_LOOT")
+pcall(function() eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD") end)
 pcall(function() eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED") end)
 pcall(function() eventFrame:RegisterEvent("PLAYER_LEVEL_UP") end)
 pcall(function() eventFrame:RegisterEvent("SPELLS_CHANGED") end)
+pcall(function() eventFrame:RegisterEvent("CHARACTER_POINTS_CHANGED") end)
+pcall(function() eventFrame:RegisterEvent("PLAYER_TALENT_UPDATE") end)
 pcall(function() eventFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED") end)
 
 eventFrame:SetScript("OnEvent", function(self, event, ...)
@@ -3665,6 +4377,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             if MyAutoRollerDB.chatAnnounce == nil then MyAutoRollerDB.chatAnnounce = defaultDB.chatAnnounce end
             if MyAutoRollerDB.needProfessions == nil then MyAutoRollerDB.needProfessions = defaultDB.needProfessions end
             if MyAutoRollerDB.showLootTracker == nil then MyAutoRollerDB.showLootTracker = defaultDB.showLootTracker end
+            if MyAutoRollerDB.showStatConversions == nil then MyAutoRollerDB.showStatConversions = defaultDB.showStatConversions end
             if MyAutoRollerDB.passIfNotUpgrade == nil then MyAutoRollerDB.passIfNotUpgrade = defaultDB.passIfNotUpgrade end
 
             -- Initialize Database (Character-specific)
@@ -3680,6 +4393,10 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
                     minWeaponSpeed1H = MyAutoRollerCharDB.minWeaponSpeed1H or defaultCharDB.minWeaponSpeed1H or 0.00,
                     minWeaponSpeed2H = MyAutoRollerCharDB.minWeaponSpeed2H or defaultCharDB.minWeaponSpeed2H or 0.00,
                     minWeaponSpeedRanged = MyAutoRollerCharDB.minWeaponSpeedRanged or defaultCharDB.minWeaponSpeedRanged or 0.00,
+                    rollWeapons1H = (MyAutoRollerCharDB.rollWeapons1H ~= false),
+                    rollWeaponsOH = (MyAutoRollerCharDB.rollWeaponsOH ~= false),
+                    rollWeapons2H = (MyAutoRollerCharDB.rollWeapons2H ~= false),
+                    rollWeaponsRanged = (MyAutoRollerCharDB.rollWeaponsRanged ~= false),
                 }
                 local srcWeights = MyAutoRollerCharDB.statWeights or defaultCharDB.statWeights
                 for _, conf in ipairs(STATS_CONFIG) do
@@ -3701,6 +4418,10 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
                 if pData.minWeaponSpeed1H == nil then pData.minWeaponSpeed1H = 0.00 end
                 if pData.minWeaponSpeed2H == nil then pData.minWeaponSpeed2H = 0.00 end
                 if pData.minWeaponSpeedRanged == nil then pData.minWeaponSpeedRanged = 0.00 end
+                if pData.rollWeapons1H == nil then pData.rollWeapons1H = true end
+                if pData.rollWeaponsOH == nil then pData.rollWeaponsOH = true end
+                if pData.rollWeapons2H == nil then pData.rollWeapons2H = true end
+                if pData.rollWeaponsRanged == nil then pData.rollWeaponsRanged = true end
                 for _, conf in ipairs(STATS_CONFIG) do
                     if pData.statWeights[conf.key] == nil then
                         pData.statWeights[conf.key] = defaultCharDB.statWeights[conf.key] or 0
@@ -3738,6 +4459,12 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             self:UnregisterEvent("ADDON_LOADED")
         end
 
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        ScanPlayerTalentConversions()
+        if C_Timer and C_Timer.After then
+            C_Timer.After(1, ScanPlayerTalentConversions)
+        end
+
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         wipe(equippedScoreCache)
         wipe(itemEvalCache)
@@ -3746,8 +4473,11 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" then
         InvalidateTooltipCache()
 
+    elseif event == "CHARACTER_POINTS_CHANGED" or event == "PLAYER_TALENT_UPDATE" then
+        ScanPlayerTalentConversions()
+
     elseif event == "ACTIVE_TALENT_GROUP_CHANGED" then
-        InvalidateTooltipCache()
+        ScanPlayerTalentConversions()
         local group = ... or (GetActiveTalentGroup and GetActiveTalentGroup())
         if group and MyAutoRollerCharDB and MyAutoRollerCharDB.profiles then
             local candidates = {
